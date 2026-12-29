@@ -303,6 +303,7 @@ footer p {
   width: 4.7%;
   height: 5.2%;
   padding: 0;
+  pointer-events: none;
 }
 
 #status {

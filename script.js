@@ -971,6 +971,7 @@ function build() {
   }
   const play = wrap(p.slice(2, 4), "play"),
     stop = wrap(p.slice(4, 6), "stop");
+  p[8].setAttribute("display", "none");
   play.lastElementChild.dataset.rest = play.lastElementChild.getAttribute("d");
   for (const [g, title] of [
     [play, "Play / Pause"],
@@ -1879,9 +1880,7 @@ for (const key of ["melody", "bass"])
   fetchRecording(key, 0).catch((e) => console.warn(e));
 const bpmInput = $("bpm");
 bpmInput.value = SOURCE_BPM;
-bpmInput.readOnly = false;
 bpmInput.classList.add("edited");
-bpmInput.title = "Change tempo (60–180 BPM)";
 let requestedBpm = SOURCE_BPM, tempoRequestId = 0, tempoDebounce;
 async function requestTempo(bpm) {
   if (bpm === requestedBpm) return;
@@ -1949,24 +1948,13 @@ function commitBpm() {
   bpmInput.value = bpm;
   void requestTempo(bpm);
 }
-bpmInput.addEventListener("input", () => {
+function stepBpm(delta) {
   clearTimeout(tempoDebounce);
-  const value = bpmInput.valueAsNumber;
-  if (Number.isFinite(value) && value >= 60 && value <= 180)
-    tempoDebounce = setTimeout(commitBpm, 180);
-});
-bpmInput.addEventListener("change", commitBpm);
-bpmInput.addEventListener("keydown", (e) => {
-  if (e.key === "Enter") {
-    e.preventDefault();
-    commitBpm();
-    bpmInput.blur();
-  } else if (e.key === "Escape") {
-    clearTimeout(tempoDebounce);
-    bpmInput.value = requestedBpm;
-    bpmInput.blur();
-  }
-});
+  const current = Number.isFinite(bpmInput.valueAsNumber)
+    ? bpmInput.valueAsNumber : requestedBpm;
+  bpmInput.value = Math.round(clamp(current + delta, 60, 180));
+  tempoDebounce = setTimeout(commitBpm, 120);
+}
 
 const phaseKeyCodes = {
   q: "KeyQ",
@@ -2029,6 +2017,17 @@ document.addEventListener("keydown", (e) => {
     e.code && e.code !== "Unidentified"
       ? e.code
       : phaseKeyCodes[key] || (/^[0-5]$/.test(key) ? "Digit" + key : "");
+
+  if (["Equal", "NumpadAdd"].includes(code) || key === "=" || key === "+") {
+    e.preventDefault();
+    stepBpm(1);
+    return;
+  }
+  if (["Minus", "NumpadSubtract"].includes(code) || key === "-") {
+    e.preventDefault();
+    stepBpm(-1);
+    return;
+  }
 
   if (code === "Space" && target === document.body) {
     e.preventDefault();
