@@ -1,0 +1,185 @@
+body {
+  font-family: Arial, Helvetica, sans-serif;
+}
+
+h1 {
+  font-size: clamp(64px, 7.8vw, 128px);
+  line-height: 0.84;
+  letter-spacing: -0.085em;
+  font-weight: 900;
+}
+
+.transport {
+  white-space: nowrap;
+}
+
+button,
+input {
+  font: inherit;
+}
+
+.tempo {
+  font-size: 23px;
+  font-weight: 800;
+}
+
+.tempo input {
+  font-weight: 800;
+  font-size: 28px;
+}
+
+.mode {
+  font-size: 22px;
+  font-weight: 800;
+}
+
+.stage text {
+  font-family: Arial, Helvetica, sans-serif;
+  font-weight: 800;
+  letter-spacing: -0.7px;
+}
+
+.label {
+  font-size: 27px;
+}
+
+.sub {
+  font-size: 17px;
+  font-weight: 500 !important;
+  letter-spacing: 0 !important;
+}
+
+.panel h2 {
+  font-size: 20px;
+  letter-spacing: -1px;
+}
+
+.close {
+  font-size: 26px;
+  line-height: 1;
+}
+
+.field-label {
+  font-size: 13px;
+}
+
+.field-label output {
+  font-variant-numeric: tabular-nums;
+}
+
+.wave-select button {
+  font-size: 20px;
+}
+
+.panel-button {
+  text-align: left;
+  font-size: 14px;
+}
+
+.pitch {
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.panel-content p {
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.status {
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+}
+
+footer p {
+  font-size: clamp(14px, 1.6vw, 23px);
+  font-weight: 700;
+  letter-spacing: -0.7px;
+}
+
+@media (max-width: 750px) {
+  h1 {
+    font-size: 67px;
+    letter-spacing: -0.08em;
+  }
+
+  .tempo {
+    font-size: 16px;
+  }
+
+  .tempo input {
+    font-size: 21px;
+  }
+
+  .mode {
+    font-size: 17px;
+  }
+
+  .label {
+    font-size: 29px;
+  }
+
+  .status {
+    font-size: 12px;
+  }
+}
+
+.tonality-current {
+  font-size: 27px;
+  font-weight: 800;
+  letter-spacing: -1px;
+}
+
+.setting-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.key-grid button,
+.scale-grid button {
+  font-size: 14px;
+}
+
+.key-grid button.on,
+.scale-grid button.on {
+  font-weight: 700;
+}
+
+@media (min-width: 751px) {
+  footer p {
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .status {
+    white-space: nowrap;
+  }
+}
+
+#panel[data-kind="effects"] #panel-content .field-label {
+  font-size: 14px;
+}
+
+#bpm {
+  font: 700 1.94cqw Arial;
+  text-align: center;
+}
+
+.source-select button {
+  font-size: 12px;
+}
+
+.source-select button.on {
+  font-weight: 700;
+}
+
+#effects .fx-value {
+  font-size: 21px;
+  font-weight: 700;
+  letter-spacing: -0.7px;
+}
+
+#hint:not([hidden]) {
+  font-size: clamp(12px, 1.3vw, 20px);
+}
