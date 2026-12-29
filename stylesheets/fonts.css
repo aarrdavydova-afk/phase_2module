@@ -180,6 +180,3 @@ footer p {
   letter-spacing: -0.7px;
 }
 
-#hint:not([hidden]) {
-  font-size: clamp(12px, 1.3vw, 20px);
-}

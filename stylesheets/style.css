@@ -386,7 +386,3 @@ button:hover {
   fill: #43b5e5;
 }
 
-#hint:not([hidden]) {
-  background: #050505;
-  color: #f7f7f4;
-}

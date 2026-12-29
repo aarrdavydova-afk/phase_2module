@@ -344,10 +344,3 @@ footer p {
   gap: 12px;
 }
 
-#hint:not([hidden]) {
-  position: absolute;
-  bottom: 2.5%;
-  left: 3%;
-  z-index: 2;
-  padding: 3px 6px;
-}

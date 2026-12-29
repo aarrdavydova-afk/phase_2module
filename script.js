@@ -896,7 +896,6 @@ function melodyEvent(key, bar, tick) {
 function drumVelocity(i, bar, tick) {
   return (timeline[i + 2].get((bar * 16 + tick) % LOOP_STEPS)?.v || 0) / 120;
 }
-const idleHint = "Toggle a drum ring · Select a melody";
 let noteEls = { melody: [], bass: [] },
   drumEls = [],
   drumHand,
@@ -1014,16 +1013,8 @@ function build() {
         () => {
           selectVariant(key, i);
           render();
-          if (state.playing && sampleClips[key][i])
-            setHint(
-              (key === "melody" ? "Melody 1" : "Melody 2") +
-                " · " +
-                variantLabels[i],
-            );
         },
       );
-      const tip = el("title", {}, shape);
-      tip.textContent = variantLabels[i];
       return { shape };
     });
   }
@@ -1039,17 +1030,6 @@ function build() {
   render();
 }
 function layout() {}
-function setHint(text, sticky = false) {
-  const h = $("hint");
-  h.textContent = text;
-  h.hidden = !sticky;
-  clearTimeout(setHint.t);
-  if (!sticky)
-    setHint.t = setTimeout(() => {
-      h.textContent = idleHint;
-      h.hidden = true;
-    }, 3300);
-}
 function render() {
   for (let r = 0; r < 5; r++) {
     const active = state.drumEnabled[r],
@@ -1613,17 +1593,14 @@ function selectVariant(key, index) {
   if (cached)
     startSample(key, Math.max(audio.currentTime + 0.008, transportStart));
   else {
-    setHint("Loading melody " + (index + 1) + "…", true);
     getTempoClip(key, index, bpm)
       .then(() => {
         if (state.playing && state.variants[key] === index && state.bpm === bpm) {
           startSample(key, Math.max(audio.currentTime + 0.008, transportStart));
-          setHint(idleHint);
         }
       })
       .catch((e) => {
         console.error(e);
-        setHint("Audio load failed — press the pad again", true);
       });
   }
 }
@@ -1815,7 +1792,6 @@ async function play() {
   if (starting) return;
   starting = true;
   const request = ++requestId;
-  setHint("Loading original recordings…", true);
   try {
     await initSound();
     if (request !== requestId) return;
@@ -1832,13 +1808,11 @@ async function play() {
     scheduler = setInterval(schedule, 25);
     schedule();
     render();
-    setHint(idleHint);
     $("status").textContent = "Playing";
   } catch (e) {
     console.error(e);
     if (request === requestId) {
       pause(false);
-      setHint(e.message || "Audio could not load — press Play again", true);
       $("status").textContent = "Audio unavailable";
     }
   } finally {
@@ -1869,7 +1843,6 @@ function pause(reset = false) {
     for (const key of ["melody", "bass"]) state.noteHits[key].fill(-100);
   }
   render();
-  setHint(idleHint);
   $("status").textContent = reset ? "Ready to play" : "Paused";
 }
 build();
@@ -1892,8 +1865,7 @@ async function requestTempo(bpm) {
     updateEffects();
     return;
   }
-  if (bpm === state.bpm) { setHint(idleHint); return; }
-  setHint("Changing tempo…", true);
+  if (bpm === state.bpm) return;
   try {
     for (;;) {
       const m = state.variants.melody, b = state.variants.bass;
@@ -1904,7 +1876,6 @@ async function requestTempo(bpm) {
     if (!state.playing) {
       state.bpm = bpm;
       updateEffects();
-      setHint(idleHint);
       return;
     }
     if (audio.currentTime < transportStart) {
@@ -1913,7 +1884,6 @@ async function requestTempo(bpm) {
       if (!state.playing) {
         state.bpm = bpm;
         updateEffects();
-        setHint(idleHint);
         return;
       }
       if (!cachedTempoClip("melody", state.variants.melody, bpm) ||
@@ -1931,14 +1901,12 @@ async function requestTempo(bpm) {
     transportStart = at;
     for (const key of ["melody", "bass"]) startSample(key, at);
     updateEffects();
-    setHint(idleHint);
     render();
   } catch (e) {
     if (id !== tempoRequestId) return;
     console.error(e);
     requestedBpm = state.bpm;
     bpmInput.value = state.bpm;
-    setHint("Tempo could not change — try again", true);
   }
 }
 function commitBpm() {
