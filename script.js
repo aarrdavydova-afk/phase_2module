@@ -875,6 +875,8 @@ const LOOP_STEPS = 128,
   SOURCE_BPM = 113,
   STEP_SEC = 60 / SOURCE_BPM / 4,
   LOOP_SECONDS = LOOP_STEPS * STEP_SEC;
+const stepSeconds = () => 60 / state.bpm / 4;
+const tempoLoopSeconds = () => LOOP_STEPS * stepSeconds();
 const variantLabels = ["Original", "+3", "+6", "+9", "−3", "−6"];
 function melodyEvent(key, bar, tick) {
   const localStep = (bar * 16 + tick) % LOOP_STEPS;
@@ -1277,15 +1279,143 @@ let recordingIn,
   recordingEcho;
 let transportOrigin = 0,
   transportStart = 0,
-  pausedOffset = 0,
+  pausedSteps = 0,
+  previousClock = null,
   starting = false,
   requestId = 0,
   prefetchStarted = false;
 const SWITCH_FADE = 0.012,
   SEAM_FADE = 0.003;
-const phaseAt = (t) =>
-  ((Math.max(0, t - transportOrigin) % LOOP_SECONDS) + LOOP_SECONDS) %
-  LOOP_SECONDS;
+const clockStepsAt = (t) => {
+  const prior = previousClock && t < previousClock.until ? previousClock : null;
+  return Math.max(0, (t - (prior ? prior.origin : transportOrigin)) /
+    (prior ? prior.step : stepSeconds()));
+};
+const phaseAt = (t) => (clockStepsAt(t) % LOOP_STEPS) * stepSeconds();
+const tempoClips = new Map(), tempoRequests = new Map();
+let stretchWorker = null, stretchId = 0;
+const stretchJobs = new Map();
+function stretchLoop(channels, sampleRate, desired) {
+  const inputLength = channels[0].length;
+  const ratio = desired / inputLength;
+  const hop = Math.round(sampleRate * 0.024);
+  const windowSize = hop * 2;
+  const radius = Math.round(sampleRate * 0.009);
+  const coarse = 8, stride = 8;
+  const output = channels.map(() => new Float32Array(desired));
+  const mono = channels[0];
+  const circular = (i) => (i % inputLength + inputLength) % inputLength;
+  for (let c = 0; c < channels.length; c++)
+    output[c].set(channels[c].subarray(0, Math.min(windowSize, desired)));
+  for (let pos = hop; pos < desired; pos += hop) {
+    const expected = Math.round(pos / ratio);
+    const overlap = Math.min(hop, desired - pos);
+    let best = expected, bestScore = -Infinity, refEnergy = 0;
+    for (let j = 0; j < overlap; j += stride) {
+      const v = output[0][pos + j];
+      refEnergy += v * v;
+    }
+    const compare = (candidate) => {
+      let dot = 0, energy = 0;
+      let at = circular(candidate);
+      for (let j = 0; j < overlap; j += stride) {
+        const a = output[0][pos + j], b = mono[at];
+        dot += a * b;
+        energy += b * b;
+        at += stride;
+        if (at >= inputLength) at -= inputLength;
+      }
+      const score = dot / Math.sqrt(Math.max(1e-14, refEnergy * energy))
+        - 0.025 * Math.abs(candidate - expected) / radius;
+      if (score > bestScore) { bestScore = score; best = candidate; }
+    };
+    if (refEnergy > 1e-8) {
+      for (let k = -radius; k <= radius; k += coarse) compare(expected + k);
+      const center = best;
+      for (let k = -coarse; k <= coarse; k++) compare(center + k);
+    }
+    for (let c = 0; c < channels.length; c++) {
+      let at = circular(best);
+      for (let j = 0; j < Math.min(windowSize, desired - pos); j++) {
+        const sample = channels[c][at];
+        if (j < hop) {
+          const mix = 0.5 - 0.5 * Math.cos(Math.PI * j / hop);
+          output[c][pos + j] = output[c][pos + j] * (1 - mix) + sample * mix;
+        } else output[c][pos + j] = sample;
+        if (++at >= inputLength) at = 0;
+      }
+    }
+  }
+  const fade = Math.max(1, Math.round(sampleRate * 0.003));
+  for (const channel of output)
+    for (let i = 0; i < fade; i++) {
+      channel[i] *= i / fade;
+      channel[desired - 1 - i] *= i / fade;
+    }
+  return output;
+}
+function makeStretchWorker() {
+  const body = `${stretchLoop.toString()}
+self.onmessage = ({ data }) => {
+  try {
+    const output = stretchLoop(data.channels, data.sampleRate, data.desired);
+    self.postMessage({ id: data.id, output }, output.map(c => c.buffer));
+  } catch (error) {
+    self.postMessage({ id: data.id, error: String(error) });
+  }
+};`;
+  const url = URL.createObjectURL(new Blob([body], { type: "text/javascript" }));
+  const worker = new Worker(url);
+  URL.revokeObjectURL(url);
+  worker.onmessage = ({ data }) => {
+    const job = stretchJobs.get(data.id);
+    if (!job) return;
+    stretchJobs.delete(data.id);
+    data.error ? job.reject(Error(data.error)) : job.resolve(data.output);
+  };
+  worker.onerror = (error) => {
+    for (const job of stretchJobs.values()) job.reject(Error(error.message || "Tempo processing failed"));
+    stretchJobs.clear();
+    worker.terminate();
+    stretchWorker = null;
+  };
+  return worker;
+}
+function stretchClip(original, bpm) {
+  if (bpm === SOURCE_BPM) return Promise.resolve(original);
+  const sampleRate = original.sampleRate;
+  const desired = Math.ceil(LOOP_SECONDS * SOURCE_BPM / bpm * sampleRate);
+  const channels = Array.from({ length: original.numberOfChannels }, (_, i) =>
+    new Float32Array(original.getChannelData(i)));
+  if (!stretchWorker) stretchWorker = makeStretchWorker();
+  const id = ++stretchId;
+  return new Promise((resolve, reject) => {
+    stretchJobs.set(id, { resolve, reject });
+    stretchWorker.postMessage({ id, channels, sampleRate, desired }, channels.map(c => c.buffer));
+  }).then((output) => {
+    const buffer = audio.createBuffer(output.length, desired, sampleRate);
+    output.forEach((channel, i) => buffer.copyToChannel(channel, i));
+    return buffer;
+  });
+}
+const tempoKey = (key, index, bpm) => key + ":" + index + ":" + bpm;
+function cachedTempoClip(key, index, bpm) {
+  return bpm === SOURCE_BPM ? sampleClips[key][index] : tempoClips.get(tempoKey(key, index, bpm));
+}
+async function getTempoClip(key, index, bpm) {
+  if (bpm === SOURCE_BPM) return getClip(key, index);
+  const name = tempoKey(key, index, bpm);
+  if (tempoClips.has(name)) return tempoClips.get(name);
+  if (!tempoRequests.has(name)) {
+    const request = getClip(key, index).then(clip => stretchClip(clip, bpm)).then(clip => {
+      tempoClips.set(name, clip);
+      while (tempoClips.size > 24) tempoClips.delete(tempoClips.keys().next().value);
+      return clip;
+    }).finally(() => tempoRequests.delete(name));
+    tempoRequests.set(name, request);
+  }
+  return tempoRequests.get(name);
+}
 function fetchRecording(key, index) {
   const name = key + index;
   if (!byteRequests[name]) {
@@ -1373,10 +1503,9 @@ async function getClip(key, index) {
 }
 async function loadSamples() {
   while (true) {
-    const m = state.variants.melody,
-      b = state.variants.bass;
-    await Promise.all([getClip("melody", m), getClip("bass", b)]);
-    if (m === state.variants.melody && b === state.variants.bass) return;
+    const m = state.variants.melody, b = state.variants.bass, bpm = state.bpm;
+    await Promise.all([getTempoClip("melody", m, bpm), getTempoClip("bass", b, bpm)]);
+    if (m === state.variants.melody && b === state.variants.bass && bpm === state.bpm) return;
   }
 }
 function preloadRest() {
@@ -1449,14 +1578,15 @@ function stopSample(key, t) {
   voice.source.stop(when + SWITCH_FADE + 0.002);
 }
 function startSample(key, t) {
-  if (!sampleClips[key][state.variants[key]]) return;
+  const clip = cachedTempoClip(key, state.variants[key], state.bpm);
+  if (!clip) return;
   stopSample(key, t);
   const source = audio.createBufferSource(),
     gate = audio.createGain();
-  source.buffer = sampleClips[key][state.variants[key]];
+  source.buffer = clip;
   source.loop = true;
   source.loopStart = 0;
-  source.loopEnd = LOOP_SECONDS;
+  source.loopEnd = Math.min(clip.duration, tempoLoopSeconds());
   gate.gain.value = 0;
   gate.gain.setValueAtTime(0, t);
   gate.gain.linearRampToValueAtTime(1, t + SWITCH_FADE);
@@ -1475,15 +1605,17 @@ function selectVariant(key, index) {
     if (!starting) void play();
     return;
   }
-  if (!changed && sampleVoices[key]?.source.buffer === sampleClips[key][index])
+  const bpm = state.bpm;
+  const cached = cachedTempoClip(key, index, bpm);
+  if (!changed && cached && sampleVoices[key]?.source.buffer === cached)
     return;
-  if (sampleClips[key][index])
+  if (cached)
     startSample(key, Math.max(audio.currentTime + 0.008, transportStart));
   else {
     setHint("Loading melody " + (index + 1) + "…", true);
-    getClip(key, index)
+    getTempoClip(key, index, bpm)
       .then(() => {
-        if (state.playing && state.variants[key] === index) {
+        if (state.playing && state.variants[key] === index && state.bpm === bpm) {
           startSample(key, Math.max(audio.currentTime + 0.008, transportStart));
           setHint(idleHint);
         }
@@ -1671,7 +1803,7 @@ function schedule() {
     );
     visualTimers.add(timer);
     nextStep++;
-    nextTime = transportOrigin + nextStep * STEP_SEC;
+    nextTime = transportOrigin + nextStep * stepSeconds();
   }
 }
 async function play() {
@@ -1688,9 +1820,10 @@ async function play() {
     if (request !== requestId) return;
     state.playing = true;
     transportStart = audio.currentTime + 0.06;
-    transportOrigin = transportStart - pausedOffset;
-    nextStep = Math.ceil(pausedOffset / STEP_SEC - 1e-8);
-    nextTime = transportOrigin + nextStep * STEP_SEC;
+    previousClock = null;
+    transportOrigin = transportStart - pausedSteps * stepSeconds();
+    nextStep = Math.ceil(pausedSteps - 1e-8);
+    nextTime = transportOrigin + nextStep * stepSeconds();
     master.gain.setTargetAtTime(0.18, audio.currentTime, 0.025);
     updateEffects();
     for (const key of ["melody", "bass"]) startSample(key, transportStart);
@@ -1715,7 +1848,8 @@ function pause(reset = false) {
   requestId++;
   starting = false;
   if (state.playing && audio)
-    pausedOffset = Math.max(0, audio.currentTime - transportOrigin);
+    pausedSteps = clockStepsAt(audio.currentTime);
+  previousClock = null;
   state.playing = false;
   clearInterval(scheduler);
   for (const timer of visualTimers) clearTimeout(timer);
@@ -1727,7 +1861,7 @@ function pause(reset = false) {
     updateEffects();
   }
   if (reset) {
-    pausedOffset = 0;
+    pausedSteps = 0;
     state.step = -1;
     state.position = -1;
     state.drumHits.fill(false);
@@ -1743,10 +1877,96 @@ $("stop").onclick = () => pause(true);
 
 for (const key of ["melody", "bass"])
   fetchRecording(key, 0).catch((e) => console.warn(e));
-$("bpm").value = SOURCE_BPM;
-$("bpm").readOnly = true;
-$("bpm").classList.add("edited");
-$("bpm").title = "113 BPM · original recording tempo";
+const bpmInput = $("bpm");
+bpmInput.value = SOURCE_BPM;
+bpmInput.readOnly = false;
+bpmInput.classList.add("edited");
+bpmInput.title = "Change tempo (60–180 BPM)";
+let requestedBpm = SOURCE_BPM, tempoRequestId = 0, tempoDebounce;
+async function requestTempo(bpm) {
+  if (bpm === requestedBpm) return;
+  requestedBpm = bpm;
+  const id = ++tempoRequestId;
+  bpmInput.value = bpm;
+  if (!state.playing) {
+    state.bpm = bpm;
+    updateEffects();
+    return;
+  }
+  if (bpm === state.bpm) { setHint(idleHint); return; }
+  setHint("Changing tempo…", true);
+  try {
+    for (;;) {
+      const m = state.variants.melody, b = state.variants.bass;
+      await Promise.all([getTempoClip("melody", m, bpm), getTempoClip("bass", b, bpm)]);
+      if (id !== tempoRequestId) return;
+      if (m === state.variants.melody && b === state.variants.bass) break;
+    }
+    if (!state.playing) {
+      state.bpm = bpm;
+      updateEffects();
+      setHint(idleHint);
+      return;
+    }
+    if (audio.currentTime < transportStart) {
+      await new Promise(resolve => setTimeout(resolve, (transportStart - audio.currentTime) * 1000 + 5));
+      if (id !== tempoRequestId) return;
+      if (!state.playing) {
+        state.bpm = bpm;
+        updateEffects();
+        setHint(idleHint);
+        return;
+      }
+      if (!cachedTempoClip("melody", state.variants.melody, bpm) ||
+          !cachedTempoClip("bass", state.variants.bass, bpm)) {
+        requestedBpm = state.bpm;
+        void requestTempo(bpm);
+        return;
+      }
+    }
+    schedule();
+    const at = nextTime;
+    previousClock = { origin: transportOrigin, step: stepSeconds(), until: at };
+    state.bpm = bpm;
+    transportOrigin = at - nextStep * stepSeconds();
+    transportStart = at;
+    for (const key of ["melody", "bass"]) startSample(key, at);
+    updateEffects();
+    setHint(idleHint);
+    render();
+  } catch (e) {
+    if (id !== tempoRequestId) return;
+    console.error(e);
+    requestedBpm = state.bpm;
+    bpmInput.value = state.bpm;
+    setHint("Tempo could not change — try again", true);
+  }
+}
+function commitBpm() {
+  clearTimeout(tempoDebounce);
+  const value = bpmInput.valueAsNumber;
+  const bpm = Number.isFinite(value) ? Math.round(clamp(value, 60, 180)) : requestedBpm;
+  bpmInput.value = bpm;
+  void requestTempo(bpm);
+}
+bpmInput.addEventListener("input", () => {
+  clearTimeout(tempoDebounce);
+  const value = bpmInput.valueAsNumber;
+  if (Number.isFinite(value) && value >= 60 && value <= 180)
+    tempoDebounce = setTimeout(commitBpm, 180);
+});
+bpmInput.addEventListener("change", commitBpm);
+bpmInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    commitBpm();
+    bpmInput.blur();
+  } else if (e.key === "Escape") {
+    clearTimeout(tempoDebounce);
+    bpmInput.value = requestedBpm;
+    bpmInput.blur();
+  }
+});
 
 const phaseKeyCodes = {
   q: "KeyQ",
